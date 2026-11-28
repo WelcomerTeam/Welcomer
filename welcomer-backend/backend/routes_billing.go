@@ -1002,6 +1002,10 @@ func downloadAndCache(url string) ([]byte, error) {
 
 	defer resp.Body.Close()
 
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to download certificate: %s", resp.Status)
+	}
+
 	body, err = io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -1034,12 +1038,14 @@ func validatePaypalWebhook(ctx *gin.Context) ([]byte, bool) {
 		return nil, false
 	}
 
+	webhookID := os.Getenv("PAYPAL_WEBHOOK_ID")
+
 	crc := crc32.ChecksumIEEE(event)
 	message := fmt.Sprintf(
 		"%s|%s|%s|%d",
 		transmissionID,
 		timeStamp,
-		os.Getenv("PAYPAL_WEBHOOK_ID"),
+		webhookID,
 		crc,
 	)
 
@@ -1083,10 +1089,24 @@ func validatePaypalWebhook(ctx *gin.Context) ([]byte, bool) {
 
 	err = rsa.VerifyPKCS1v15(pub, crypto.SHA256, hashed.Sum(nil), signature)
 	if err != nil {
-		welcomer.Logger.Error().Msg("Failed to verify signature")
+		welcomer.Logger.Error().
+			Str("transmissionID", transmissionID).
+			Str("timestamp", timeStamp).
+			Str("certURL", certURL).
+			Str("webhookID", webhookID).
+			Str("crc", fmt.Sprintf("%d", crc)).
+			Msg("Failed to verify signature")
 
 		return event, false
 	}
+
+	welcomer.Logger.Info().
+		Str("transmissionID", transmissionID).
+		Str("timestamp", timeStamp).
+		Str("certURL", certURL).
+		Str("webhookID", webhookID).
+		Str("crc", fmt.Sprintf("%d", crc)).
+		Msg("Successfully verified signature")
 
 	return event, true
 }
