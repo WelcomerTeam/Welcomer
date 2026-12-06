@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/WelcomerTeam/Discord/discord"
@@ -37,14 +38,16 @@ type userAccount struct {
 }
 
 type userMembership struct {
-	MembershipUUID   uuid.UUID                 `json:"membership_uuid"`
-	GuildID          discord.Snowflake         `json:"guild_id"`
-	GuildName        string                    `json:"guild_name"`
-	GuildIcon        string                    `json:"guild_icon"`
-	ExpiresAt        time.Time                 `json:"expires_at"`
-	MembershipStatus database.MembershipStatus `json:"membership_status"`
-	MembershipType   database.MembershipType   `json:"membership_type"`
-	PlatformType     database.PlatformType     `json:"platform_type"`
+	MembershipUUID       uuid.UUID                 `json:"membership_uuid"`
+	GuildID              discord.Snowflake         `json:"guild_id"`
+	GuildName            string                    `json:"guild_name"`
+	GuildIcon            string                    `json:"guild_icon"`
+	ExpiresAt            time.Time                 `json:"expires_at"`
+	MembershipStatus     database.MembershipStatus `json:"membership_status"`
+	MembershipType       database.MembershipType   `json:"membership_type"`
+	PlatformType         database.PlatformType     `json:"platform_type"`
+	HasStarted           bool                      `json:"has_started"`
+	IsStripeSubscription bool                      `json:"is_stripe_subscription"`
 }
 
 func getAccounts(ctx context.Context, userID discord.Snowflake) []userAccount {
@@ -159,6 +162,11 @@ func getMemberships(ctx *gin.Context) {
 				MembershipStatus: membershipStatus,
 				MembershipType:   membershipType,
 				PlatformType:     database.PlatformType(membership.PlatformType.Int32),
+				HasStarted:       !membership.StartedAt.IsZero(),
+				IsStripeSubscription: membership.PlatformType.Valid &&
+					database.PlatformType(membership.PlatformType.Int32) == database.PlatformTypeStripe &&
+					membership.TransactionID.Valid &&
+					strings.HasPrefix(membership.TransactionID.String, "sub_"),
 			})
 		}
 

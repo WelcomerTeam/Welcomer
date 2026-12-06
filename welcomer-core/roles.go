@@ -340,7 +340,9 @@ func GetRolePermissionListAsString(permissions int) string {
 			builder.WriteString(", ")
 		}
 
-		builder.WriteString("`" + name + "`")
+		builder.WriteString("`")
+		builder.WriteString(name)
+		builder.WriteString("`")
 	}
 
 	return builder.String()

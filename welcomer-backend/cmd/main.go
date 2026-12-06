@@ -109,6 +109,11 @@ func main() {
 		welcomer.TryParseBool(os.Getenv("PAYPAL_LIVE")),
 		"Enable live mode for paypal",
 	)
+	stripeSecretKey := flag.String(
+		"stripeSecretKey",
+		os.Getenv("STRIPE_SECRET_KEY"),
+		"Stripe secret API key",
+	)
 
 	sandwichManagerName := flag.String(
 		"sandwichManagerName",
@@ -183,6 +188,7 @@ func main() {
 		PaypalClientID:     *paypalClientID,
 		PaypalClientSecret: *paypalClientSecret,
 		PaypalIsLive:       *paypalIsLive,
+		StripeSecretKey:    *stripeSecretKey,
 	})
 
 	if err != nil || app == nil {

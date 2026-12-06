@@ -3,6 +3,7 @@ package welcomer
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/WelcomerTeam/Discord/discord"
@@ -47,6 +48,46 @@ func CreateMembershipForUser(
 	expiresAt time.Time,
 	guildID *discord.Snowflake,
 ) error {
+	return createMembershipForUser(
+		ctx,
+		userID,
+		transactionUUID,
+		membershipType,
+		time.Time{},
+		expiresAt,
+		guildID,
+	)
+}
+
+func CreateMembershipForUserWithStartTime(
+	ctx context.Context,
+	userID discord.Snowflake,
+	transactionUUID uuid.UUID,
+	membershipType database.MembershipType,
+	startedAt time.Time,
+	expiresAt time.Time,
+	guildID *discord.Snowflake,
+) error {
+	return createMembershipForUser(
+		ctx,
+		userID,
+		transactionUUID,
+		membershipType,
+		startedAt,
+		expiresAt,
+		guildID,
+	)
+}
+
+func createMembershipForUser(
+	ctx context.Context,
+	userID discord.Snowflake,
+	transactionUUID uuid.UUID,
+	membershipType database.MembershipType,
+	startedAt time.Time,
+	expiresAt time.Time,
+	guildID *discord.Snowflake,
+) error {
 	var guildIDInt int64
 	if guildID != nil {
 		guildIDInt = int64(*guildID)
@@ -54,7 +95,7 @@ func CreateMembershipForUser(
 
 	// Create a new membership for the user.
 	membership, err := Queries.CreateNewMembership(ctx, database.CreateNewMembershipParams{
-		StartedAt:       time.Time{},
+		StartedAt:       startedAt,
 		ExpiresAt:       expiresAt,
 		Status:          int32(database.MembershipStatusIdle),
 		MembershipType:  int32(membershipType),
@@ -281,12 +322,17 @@ func AddMembershipToServer(
 		membership.GuildID = int64(guildID)
 
 		if membership.StartedAt.IsZero() {
-			// If StartedAt is zero, the membership has not started yet.
-			// Compare ExpiresAt against StartedAt to find the length of the membership.
-			duration := membership.ExpiresAt.Sub(membership.StartedAt)
-
+			isStripeSubscription := membership.PlatformType.Valid &&
+				database.PlatformType(membership.PlatformType.Int32) == database.PlatformTypeStripe &&
+				membership.TransactionID.Valid &&
+				strings.HasPrefix(membership.TransactionID.String, "sub_")
+			// Stripe subscription expiry is an absolute billing-period end.
+			if !isStripeSubscription {
+				// Non-Stripe memberships retain the existing deferred-duration behavior.
+				duration := membership.ExpiresAt.Sub(membership.StartedAt)
+				membership.ExpiresAt = time.Now().Add(duration)
+			}
 			membership.StartedAt = time.Now()
-			membership.ExpiresAt = membership.StartedAt.Add(duration)
 		} else {
 			// If StartedAt is not zero, the membership has already started.
 			// Do not modify the ExpiresAt, but reset the StartedAt.

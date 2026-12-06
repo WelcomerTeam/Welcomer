@@ -12,10 +12,11 @@ import {
   faDiscord,
   faPatreon,
   faPaypal,
+  faStripe,
   faUnsplash,
   faYoutube,
 } from "@fortawesome/free-brands-svg-icons";
-library.add(faDiscord, faPatreon, faPaypal, faUnsplash, faYoutube);
+library.add(faDiscord, faPatreon, faPaypal, faStripe, faUnsplash, faYoutube);
 
 import {
   faArrowsRotate as fasArrowsRotate,

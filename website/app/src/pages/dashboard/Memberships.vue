@@ -54,7 +54,12 @@
           </div>
         </div>
         <div class="dashboard-title-container">
-          <div class="dashboard-title">Memberships</div>
+          <div class="flex items-center justify-between flex-grow">
+            <div class="dashboard-title">Memberships</div>
+            <a :href="stripeBillingPortalUrl" target="_blank" rel="noopener noreferrer" class="cta-button bg-primary hover:bg-primary-dark">
+              Manage Stripe billing
+            </a>
+          </div>
         </div>
         <div class="dashboard-contents">
           <div class="dashboard-inputs">
@@ -95,6 +100,8 @@
                                 <font-awesome-icon title="Patreon subscription" v-if="membership.platform_type == PlatformTypePatreon" :icon="['fab','patreon']" />
                                 <font-awesome-icon title="Paypal purchase" v-if="membership.platform_type == PlatformTypePaypal || membership.platform_type == PlatformTypePaypalSubscription" :icon="['fab','paypal']" />
                                 <font-awesome-icon title="Paypal subscription" v-if="membership.platform_type == PlatformTypePaypalSubscription" :icon="['fas','rotate-right']" />
+                                <font-awesome-icon title="Stripe payment" v-if="membership.platform_type == PlatformTypeStripe" :icon="['fab','stripe']" />
+                                <font-awesome-icon title="Stripe subscription" v-if="membership.platform_type == PlatformTypeStripe && membership.is_stripe_subscription" :icon="['fas','rotate-right']" />
                                 {{ getMembershipTypeLabel(membership) }}
                               </span>
                               <br />
@@ -105,7 +112,8 @@
                                 <span v-else>
                                   {{ getMembershipStatusLabel(membership) }}
                                   <span v-if="
-                                    membershipExpiresInFuture(membership) &&
+                                    membership.has_started &&
+                                      membershipExpiresInFuture(membership) &&
                                       !isCustomBackgroundsMembership(membership) &&
                                       (
                                         (membership.platform_type !== PlatformTypeDiscord && membership.platform_type !== PlatformTypePatreon && membership.platform_type !== PlatformTypePaypalSubscription)
@@ -135,11 +143,12 @@
                                   <button v-else-if="membership.guild_id > 0" @click="addMembership(membership)" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full']">Transfer membership to this server</button>
                                   <button v-else :disabled="!isMembershipAssignable(membership)" @click="addMembership(membership)" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full disabled:bg-gray-100 disabled:dark:bg-secondary-light disabled:text-neutral-500']">Add membership to this server</button>
                                 </MenuItem>
-                                <MenuItem v-slot="{ active }" v-if="membership.platform_type == PlatformTypeDiscord || membership.platform_type == PlatformTypePatreon">
+                                <MenuItem v-slot="{ active }" v-if="membership.platform_type == PlatformTypeDiscord || membership.platform_type == PlatformTypePatreon || membership.platform_type == PlatformTypePaypal || membership.platform_type == PlatformTypePaypalSubscription || membership.is_stripe_subscription">
                                   <button v-if="membership.platform_type == PlatformTypeDiscord" @click="showDiscordPopup = true" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full']">Manage subscription</button>
                                   <button v-else-if="membership.platform_type == PlatformTypePatreon" @click="showPatreonPopup = true" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full']">Manage subscription</button>
                                   <button v-else-if="membership.platform_type == PlatformTypePaypal" @click="showPaypalPopup = true" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full']">Manage subscription</button>
                                   <button v-else-if="membership.platform_type == PlatformTypePaypalSubscription" @click="showPaypalPopup = true" type="button" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full']">Manage subscription</button>
+                                  <a v-else-if="membership.platform_type == PlatformTypeStripe" :class="[active ? 'hover:bg-gray-50 dark:hover:bg-secondary-light' : '', 'block px-4 py-2 text-sm w-full text-center']" :href="stripeBillingPortalUrl" target="_blank" rel="noopener noreferrer">Manage subscription</a>
                                 </MenuItem>
                               </div>
                             </MenuItems>
@@ -232,6 +241,7 @@ import { DotsVerticalIcon } from '@heroicons/vue/solid'
 
 import endpoints from "@/api/endpoints";
 import userAPI from "@/api/user";
+import billingAPI from "@/api/billing";
 import EmbedBuilder from "@/components/dashboard/EmbedBuilder.vue";
 import FormValue from "@/components/dashboard/FormValue.vue";
 import {
@@ -253,8 +263,11 @@ import {
   PlatformTypePatreon,
   PlatformTypePaypal,
   PlatformTypePaypalSubscription,
+  PlatformTypeStripe,
   PlatformTypeDiscord,
 } from "../../constants";
+
+const stripeBillingPortalUrl = "https://billing.stripe.com/p/login/bJe28r9bB7XfebGchW6wE00";
 
 export default {
   components: {
@@ -297,6 +310,8 @@ export default {
       PlatformTypePatreon,
       PlatformTypePaypal,
       PlatformTypePaypalSubscription,
+      PlatformTypeStripe,
+      stripeBillingPortalUrl,
 
       showDiscordPopup,
       showPaypalPopup,
@@ -410,6 +425,18 @@ export default {
       );
     },
 
+    manageStripeSubscription(membership) {
+      billingAPI.createStripePortalSession(
+        membership.membership_uuid,
+        (response) => {
+          window.location.href = response.url;
+        },
+        (error) => {
+          this.$store.dispatch("createToast", getErrorToast(error));
+        }
+      );
+    },
+
     membershipExpiresInFuture(membership) {
       const expiresAt = new Date(membership.expires_at);
       const now = new Date();
@@ -418,6 +445,10 @@ export default {
     },
 
     hasMembershipExpired(membership) {
+      if (!membership.has_started) {
+        return false;
+      }
+
       const expiresAt = new Date(membership.expires_at);
       const now = new Date();
 

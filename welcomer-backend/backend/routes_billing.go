@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +26,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v4"
 	"github.com/plutov/paypal/v4"
+	"github.com/stripe/stripe-go/v82"
+	"github.com/stripe/stripe-go/v82/webhook"
 )
 
 // ISO 3166-1 alpha-2 country codes for the Eurozone.
@@ -53,6 +57,14 @@ var euroZone = []string{
 var (
 	certificateCache   map[string][]byte = make(map[string][]byte)
 	certificateCacheMu sync.RWMutex      = sync.RWMutex{}
+)
+
+// stripeWebhookMaxBodySize bounds memory use while preserving the raw body for signature checks.
+const stripeWebhookMaxBodySize = 1 << 20
+
+const (
+	paymentProviderPaypal = "paypal"
+	paymentProviderStripe = "stripe"
 )
 
 func getAvailableCurrencies(ipintelResponse welcomer.IPIntelResponse) []welcomer.Currency {
@@ -124,6 +136,9 @@ func getSKUs(ctx *gin.Context) {
 	}
 
 	for _, sku := range skuPricing {
+		if backend.StripeClient != nil {
+			sku.StripeCurrencies = stripeCurrenciesForSKU(sku, currencies)
+		}
 		pricingStructure.SKUs = append(pricingStructure.SKUs, sku)
 	}
 
@@ -137,6 +152,7 @@ type CreatePaymentRequest struct {
 	SKU      welcomer.SKUName  `json:"sku"`
 	Currency welcomer.Currency `json:"currency"`
 	GuildID  discord.Snowflake `json:"guild_id"`
+	Provider string            `json:"provider"`
 }
 
 type CreatePaymentResponse struct {
@@ -171,6 +187,16 @@ func createPayment(ctx *gin.Context) {
 			welcomer.Logger.Warn().Str("sku", string(request.SKU)).Msg("Invalid SKU")
 
 			ctx.JSON(http.StatusBadRequest, NewBaseResponse(ErrInvalidSKU, nil))
+
+			return
+		}
+
+		if request.Provider == "" {
+			request.Provider = paymentProviderPaypal
+		}
+		if request.Provider != paymentProviderPaypal && request.Provider != paymentProviderStripe {
+			welcomer.Logger.Warn().Str("provider", request.Provider).Msg("Invalid payment provider")
+			ctx.JSON(http.StatusBadRequest, NewBaseResponse(ErrInvalidParameter, nil))
 
 			return
 		}
@@ -219,6 +245,12 @@ func createPayment(ctx *gin.Context) {
 				Msg("Invalid cost")
 
 			ctx.JSON(http.StatusInternalServerError, NewBaseResponse(ErrInvalidCost, nil))
+
+			return
+		}
+
+		if request.Provider == paymentProviderStripe {
+			createStripeCheckoutSession(ctx, sku, request.Currency, skuCost, request.GuildID)
 
 			return
 		}
@@ -1253,12 +1285,316 @@ func paypalWebhook(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, NewBaseResponse(nil, nil))
 }
 
+// These payloads intentionally model only the fields used for membership reconciliation.
+type stripeSubscriptionWebhookPayload struct {
+	ID               string            `json:"id"`
+	Status           string            `json:"status"`
+	CurrentPeriodEnd int64             `json:"current_period_end"`
+	Metadata         map[string]string `json:"metadata"`
+	Items            struct {
+		Data []struct {
+			Quantity         int64 `json:"quantity"`
+			CurrentPeriodEnd int64 `json:"current_period_end"`
+		} `json:"data"`
+	} `json:"items"`
+}
+
+// Stripe has moved the invoice's subscription reference into parent in newer
+// API versions, so retain the legacy top-level field as a fallback.
+type stripeInvoiceWebhookPayload struct {
+	Subscription json.RawMessage   `json:"subscription"`
+	Metadata     map[string]string `json:"metadata"`
+	Parent       struct {
+		SubscriptionDetails struct {
+			Subscription json.RawMessage   `json:"subscription"`
+			Metadata     map[string]string `json:"metadata"`
+		} `json:"subscription_details"`
+	} `json:"parent"`
+	Lines struct {
+		Data []struct {
+			Period struct {
+				End int64 `json:"end"`
+			} `json:"period"`
+		} `json:"data"`
+	} `json:"lines"`
+}
+
+type stripeCheckoutSessionWebhookPayload struct {
+	ID            string            `json:"id"`
+	Mode          string            `json:"mode"`
+	PaymentStatus string            `json:"payment_status"`
+	Metadata      map[string]string `json:"metadata"`
+}
+
+// stripeWebhook validates the signature before dispatching supported Stripe events.
+func stripeWebhook(ctx *gin.Context) {
+	secret := os.Getenv("STRIPE_WEBHOOK_SECRET")
+	if secret == "" {
+		welcomer.Logger.Error().Msg("STRIPE_WEBHOOK_SECRET is not configured")
+		ctx.Status(http.StatusInternalServerError)
+
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(ctx.Request.Body, stripeWebhookMaxBodySize+1))
+	if err != nil {
+		welcomer.Logger.Error().Err(err).Msg("Failed to read Stripe webhook")
+		ctx.Status(http.StatusBadRequest)
+
+		return
+	}
+	if len(body) > stripeWebhookMaxBodySize {
+		welcomer.Logger.Warn().Msg("Stripe webhook body exceeds size limit")
+		ctx.Status(http.StatusRequestEntityTooLarge)
+
+		return
+	}
+
+	event, err := webhook.ConstructEventWithOptions(
+		body,
+		ctx.GetHeader("Stripe-Signature"),
+		secret,
+		// These minimal payload structs allow the endpoint's API version to
+		// differ from the SDK's generated model version.
+		webhook.ConstructEventOptions{IgnoreAPIVersionMismatch: true},
+	)
+	if err != nil {
+		welcomer.Logger.Warn().Err(err).Msg("Failed to validate Stripe webhook")
+		ctx.Status(http.StatusBadRequest)
+
+		return
+	}
+
+	switch event.Type {
+	case stripe.EventTypeCheckoutSessionCompleted,
+		stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded:
+		var payload stripeCheckoutSessionWebhookPayload
+		if err := json.Unmarshal(event.Data.Raw, &payload); err != nil {
+			welcomer.Logger.Error().Err(err).Msg("Failed to unmarshal Stripe Checkout Session")
+			ctx.Status(http.StatusBadRequest)
+
+			return
+		}
+		if payload.Mode != string(stripe.CheckoutSessionModePayment) {
+			break
+		}
+		if payload.PaymentStatus != "paid" {
+			welcomer.Logger.Info().
+				Str("event_id", event.ID).
+				Str("session_id", payload.ID).
+				Str("payment_status", payload.PaymentStatus).
+				Msg("Stripe Checkout Session is not paid yet")
+			break
+		}
+		if err := welcomer.HandleStripeOneTimePayment(ctx, welcomer.StripeOneTimePayment{
+			ID:       payload.ID,
+			Metadata: payload.Metadata,
+		}); err != nil {
+			welcomer.Logger.Error().Err(err).
+				Str("event_id", event.ID).
+				Str("session_id", payload.ID).
+				Msg("Failed to handle Stripe Checkout payment")
+			ctx.Status(http.StatusInternalServerError)
+
+			return
+		}
+
+	case stripe.EventTypeCustomerSubscriptionCreated,
+		stripe.EventTypeCustomerSubscriptionUpdated,
+		stripe.EventTypeCustomerSubscriptionDeleted,
+		stripe.EventTypeCustomerSubscriptionPaused,
+		stripe.EventTypeCustomerSubscriptionResumed:
+		var payload stripeSubscriptionWebhookPayload
+		if err := json.Unmarshal(event.Data.Raw, &payload); err != nil {
+			welcomer.Logger.Error().Err(err).Msg("Failed to unmarshal Stripe subscription")
+			ctx.Status(http.StatusBadRequest)
+
+			return
+		}
+
+		subscription, err := toWelcomerStripeSubscription(payload)
+		if err == nil {
+			err = welcomer.HandleStripeSubscription(ctx, string(event.Type), subscription)
+		}
+		if err != nil {
+			welcomer.Logger.Error().Err(err).
+				Str("event_id", event.ID).
+				Str("event_type", string(event.Type)).
+				Msg("Failed to handle Stripe subscription event")
+			ctx.Status(http.StatusInternalServerError)
+
+			return
+		}
+
+	case stripe.EventTypeInvoicePaid, stripe.EventTypeInvoicePaymentFailed:
+		var payload stripeInvoiceWebhookPayload
+		if err := json.Unmarshal(event.Data.Raw, &payload); err != nil {
+			welcomer.Logger.Error().Err(err).Msg("Failed to unmarshal Stripe invoice")
+			ctx.Status(http.StatusBadRequest)
+
+			return
+		}
+
+		subscriptionID, err := stripeObjectID(payload.Parent.SubscriptionDetails.Subscription)
+		if err != nil {
+			welcomer.Logger.Error().Err(err).Msg("Failed to read Stripe invoice subscription")
+			ctx.Status(http.StatusBadRequest)
+
+			return
+		}
+		if subscriptionID == "" {
+			subscriptionID, err = stripeObjectID(payload.Subscription)
+			if err != nil {
+				welcomer.Logger.Error().Err(err).Msg("Failed to read Stripe invoice subscription")
+				ctx.Status(http.StatusBadRequest)
+
+				return
+			}
+		}
+		if subscriptionID == "" {
+			welcomer.Logger.Warn().
+				Str("event_id", event.ID).
+				Msg("Stripe invoice is not associated with a subscription")
+			ctx.Status(http.StatusOK)
+
+			return
+		}
+
+		metadata := make(map[string]string, len(payload.Parent.SubscriptionDetails.Metadata)+len(payload.Metadata))
+		maps.Copy(metadata, payload.Parent.SubscriptionDetails.Metadata)
+		maps.Copy(metadata, payload.Metadata)
+
+		var currentPeriodEnd time.Time
+		for _, line := range payload.Lines.Data {
+			if line.Period.End > 0 &&
+				(currentPeriodEnd.IsZero() || line.Period.End > currentPeriodEnd.Unix()) {
+				currentPeriodEnd = time.Unix(line.Period.End, 0)
+			}
+		}
+
+		status := welcomer.StripeSubscriptionStatusActive
+		if event.Type == stripe.EventTypeInvoicePaymentFailed {
+			status = welcomer.StripeSubscriptionStatusPastDue
+		}
+
+		var quantity int64
+		if quantityString := metadata[welcomer.StripeMetadataQuantity]; quantityString != "" {
+			parsedQuantity, parseErr := strconv.ParseInt(quantityString, 10, 64)
+			if parseErr != nil {
+				welcomer.Logger.Error().
+					Err(parseErr).
+					Str("quantity", quantityString).
+					Msg("Invalid quantity in Stripe invoice metadata")
+				ctx.Status(http.StatusBadRequest)
+
+				return
+			}
+			if parsedQuantity <= 0 {
+				welcomer.Logger.Error().
+					Str("quantity", quantityString).
+					Msg("Stripe invoice metadata quantity must be positive")
+				ctx.Status(http.StatusBadRequest)
+
+				return
+			}
+			quantity = parsedQuantity
+		} else if event.Type == stripe.EventTypeInvoicePaid {
+			welcomer.Logger.Error().
+				Str("event_id", event.ID).
+				Msg("Stripe invoice metadata is missing quantity")
+			ctx.Status(http.StatusInternalServerError)
+
+			return
+		}
+
+		err = welcomer.HandleStripeSubscription(ctx, string(event.Type), welcomer.StripeSubscription{
+			ID:               subscriptionID,
+			Status:           status,
+			CurrentPeriodEnd: currentPeriodEnd,
+			Quantity:         quantity,
+			Metadata:         metadata,
+		})
+		if err != nil {
+			welcomer.Logger.Error().Err(err).
+				Str("event_id", event.ID).
+				Str("event_type", string(event.Type)).
+				Msg("Failed to handle Stripe invoice event")
+			ctx.Status(http.StatusInternalServerError)
+
+			return
+		}
+
+	default:
+		// Acknowledge unrelated events so Stripe does not retry them.
+		welcomer.Logger.Info().
+			Str("event_id", event.ID).
+			Str("event_type", string(event.Type)).
+			Msg("Ignoring Stripe webhook event")
+	}
+
+	ctx.Status(http.StatusOK)
+}
+
+// toWelcomerStripeSubscription normalizes period boundaries exposed at the
+// subscription or subscription-item level and totals item quantities.
+func toWelcomerStripeSubscription(
+	payload stripeSubscriptionWebhookPayload,
+) (welcomer.StripeSubscription, error) {
+	var currentPeriodEnd time.Time
+	if payload.CurrentPeriodEnd > 0 {
+		currentPeriodEnd = time.Unix(payload.CurrentPeriodEnd, 0)
+	}
+
+	var quantity int64
+	for _, item := range payload.Items.Data {
+		quantity += item.Quantity
+		if item.CurrentPeriodEnd > 0 &&
+			(currentPeriodEnd.IsZero() || item.CurrentPeriodEnd > currentPeriodEnd.Unix()) {
+			currentPeriodEnd = time.Unix(item.CurrentPeriodEnd, 0)
+		}
+	}
+	if payload.ID == "" {
+		return welcomer.StripeSubscription{}, errors.New("Stripe subscription is missing an ID")
+	}
+
+	return welcomer.StripeSubscription{
+		ID:               payload.ID,
+		Status:           payload.Status,
+		CurrentPeriodEnd: currentPeriodEnd,
+		Quantity:         quantity,
+		Metadata:         payload.Metadata,
+	}, nil
+}
+
+// stripeObjectID accepts expandable Stripe fields in either ID or object form.
+func stripeObjectID(raw json.RawMessage) (string, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
+	}
+
+	var id string
+	if err := json.Unmarshal(raw, &id); err == nil {
+		return id, nil
+	}
+
+	var object struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return "", err
+	}
+
+	return object.ID, nil
+}
+
 func registerBillingRoutes(g *gin.Engine) {
 	g.GET("/api/billing/skus", getSKUs)
 	g.POST("/api/billing/payments", createPayment)
+	g.POST("/api/billing/stripe_portal", createStripePortalSession)
 	g.GET("/api/billing/callback", paymentCallback)
 	g.GET("/api/billing/subscription_callback", paymentSubscriptionCallback)
 	g.Any("/api/billing/cancelled", paymentCancelled)
 
 	g.POST("/api/billing/paypal_webhook", paypalWebhook)
+	g.POST("/api/billing/stripe_webhook", stripeWebhook)
 }

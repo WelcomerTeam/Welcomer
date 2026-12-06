@@ -18,6 +18,7 @@ import (
 	limits "github.com/gin-contrib/size"
 	"github.com/gin-gonic/gin"
 	"github.com/plutov/paypal/v4"
+	"github.com/stripe/stripe-go/v82"
 	gin_prometheus "github.com/zsais/go-gin-prometheus"
 )
 
@@ -52,6 +53,7 @@ type Backend struct {
 	DonatorBotSession *discord.Session
 
 	PaypalClient *paypal.Client
+	StripeClient *stripe.Client
 }
 
 // Options represents any options passable when creating the backend service.
@@ -77,6 +79,7 @@ type Options struct {
 	PaypalClientID     string
 	PaypalClientSecret string
 	PaypalIsLive       bool
+	StripeSecretKey    string
 }
 
 // NewBackend creates a new backend.
@@ -163,6 +166,10 @@ func NewBackend(options Options) (*Backend, error) {
 	}
 
 	b.PaypalClient = paypalClient
+
+	if options.StripeSecretKey != "" {
+		b.StripeClient = stripe.NewClient(options.StripeSecretKey)
+	}
 
 	// Setup gin router.
 	b.Route = b.PrepareGin()

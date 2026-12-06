@@ -307,12 +307,44 @@
                         <form-value :type="FormTypeGuildList" v-model="selectedGuildID" :inlineFormValue="true"></form-value>
                       </div>
 
+                      <div class="mt-4">
+                        <p class="mb-2 text-sm font-medium">Choose a payment method</p>
+                        <div class="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            @click="selectedPaymentProvider = paymentProviderPaypal"
+                            :aria-pressed="selectedPaymentProvider === paymentProviderPaypal"
+                            :class="selectedPaymentProvider === paymentProviderPaypal ? 'border-primary bg-primary text-white' : 'border-gray-300'"
+                            class="rounded-md border px-4 py-2 font-medium">
+                            PayPal
+                          </button>
+                          <button
+                            v-if="isStripeConfigured(selectedSKU)"
+                            type="button"
+                            @click="selectedPaymentProvider = paymentProviderStripe"
+                            :disabled="!isStripeAvailable(selectedSKU)"
+                            :aria-pressed="selectedPaymentProvider === paymentProviderStripe"
+                            :class="[
+                              selectedPaymentProvider === paymentProviderStripe ? 'border-primary bg-primary text-white' : 'border-gray-300',
+                              !isStripeAvailable(selectedSKU) ? 'cursor-not-allowed opacity-50' : '',
+                            ]"
+                            class="rounded-md border px-4 py-2 font-medium">
+                            Stripe
+                          </button>
+                        </div>
+                        <p
+                          v-if="isStripeConfigured(selectedSKU) && !isStripeAvailable(selectedSKU)"
+                          class="mt-2 text-sm text-gray-500">
+                          Stripe checkout supports {{ getSKU(selectedSKU)?.stripe_currencies?.join(', ') }}. Select a supported currency to use Stripe.
+                        </p>
+                      </div>
+
                       <div class="flex flex-col-reverse justify-start gap-2 sm:flex-row-reverse mt-4">
-                        <button type="button" @click="createPayment()" :disabled="!selectedGuildID" class="cta-button bg-primary hover:bg-primary-dark disabled:opacity-50">
+                        <button type="button" @click="createPayment()" :disabled="(!selectedGuildID && !isCreatePaymentInProgress) || isCreatePaymentInProgress || (selectedPaymentProvider === paymentProviderStripe && !isStripeAvailable(selectedSKU))" class="cta-button bg-primary hover:bg-primary-dark disabled:opacity-50">
                           <loading-icon class="mr-3" v-if="isCreatePaymentInProgress" />
                           Confirm
                         </button>
-                        <button type="button" @click="selectedGuildID = null; createPayment()" class="focus:ring-primary focus:border-primary focus:outline-none border border-transparent font-semibold inline-flex items-center justify-center px-4 py-2 rounded-md shadow-sm text-sm text-black hover:bg-gray-200 dark:text-gray-50 dark:hover:bg-secondary-dark">
+                        <button type="button" @click="selectedGuildID = null; createPayment()" :disabled="isCreatePaymentInProgress || (selectedPaymentProvider === paymentProviderStripe && !isStripeAvailable(selectedSKU))" class="focus:ring-primary focus:border-primary focus:outline-none border border-transparent font-semibold inline-flex items-center justify-center px-4 py-2 rounded-md shadow-sm text-sm text-black hover:bg-gray-200 dark:text-gray-50 dark:hover:bg-secondary-dark disabled:opacity-50">
                           Skip
                         </button>
                       </div>
@@ -435,6 +467,8 @@ const skuCustomBackgrounds = "WEL/CBG";
 const skuWelcomerPro = "WEL/1P1";
 const skuWelcomerProAnnual = "WEL/1P12";
 const skuWelcomerProLifetime = "WEL/1PLT";
+const paymentProviderPaypal = "paypal";
+const paymentProviderStripe = "stripe";
 
 export default {
   components: {
@@ -478,6 +512,7 @@ export default {
 
     let selectedGuildID = ref(null);
     let selectedSKU = ref(null);
+    let selectedPaymentProvider = ref(paymentProviderStripe);
     let showGuildSelector = ref(false);
 
     return {
@@ -510,7 +545,10 @@ export default {
 
       selectedGuildID,
       selectedSKU,
+      selectedPaymentProvider,
       showGuildSelector,
+      paymentProviderPaypal,
+      paymentProviderStripe,
     };
   },
 
@@ -522,6 +560,12 @@ export default {
         icon: "heart",
         class: "text-white bg-primary",
         expiration: 60000,
+      });
+    } else if (url.hash == "#cancelled") {
+      this.$store.dispatch("createToast", {
+        title: "Checkout was cancelled. No payment was completed.",
+        icon: "x",
+        class: "text-white bg-secondary",
       });
     }
 
@@ -608,6 +652,9 @@ export default {
 
     selectCurrency(currency) {
       this.currency = currency;
+      if (this.selectedPaymentProvider === paymentProviderStripe && !this.isStripeAvailableForCurrency()) {
+        this.selectedPaymentProvider = paymentProviderPaypal;
+      }
     },
 
     selectDuration(duration) {
@@ -619,12 +666,25 @@ export default {
       this.selectedSKU = skuName;
     },
 
+    isStripeAvailableForCurrency() {
+      return this.skus.some((sku) => sku.stripe_currencies?.includes(this.currency) === true);
+    },
+
+    isStripeConfigured(skuName) {
+      return (this.getSKU(skuName)?.stripe_currencies?.length ?? 0) > 0;
+    },
+
+    isStripeAvailable(skuName) {
+      const sku = this.getSKU(skuName);
+      return sku?.stripe_currencies?.includes(this.currency) === true;
+    },
+
     createPayment() {
       const sku = this.getSKU(this.selectedSKU);
 
       this.isCreatePaymentInProgress = true;
 
-      billingAPI.createPayment(sku.id, this.currency, this.selectedGuildID ? this.selectedGuildID.toString() : null, (response) => {
+      billingAPI.createPayment(sku.id, this.currency, this.selectedGuildID ? this.selectedGuildID.toString() : null, this.selectedPaymentProvider, (response) => {
         this.isCreatePaymentInProgress = false;
         window.location.href = response.url;
       }, (error) => {

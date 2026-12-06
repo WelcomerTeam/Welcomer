@@ -40,6 +40,9 @@ type PricingSKU struct {
 
 	IsRecurring          bool                `json:"is_recurring"`
 	PaypalSubscriptionID map[Currency]string `json:"paypal_subscription_id"`
+	// StripePriceID is server-only; supported currencies are populated from Stripe Price data.
+	StripePriceID    string     `json:"-"`
+	StripeCurrencies []Currency `json:"stripe_currencies,omitempty"`
 }
 
 var SKUPricingTable = map[int]map[SKUName]PricingSKU{
@@ -51,6 +54,7 @@ var SKUPricingTable = map[int]map[SKUName]PricingSKU{
 			MembershipType: database.MembershipTypeCustomBackgrounds,
 			SoftDescriptor: "Backgrounds",
 			MonthCount:     -1,
+			StripePriceID:  os.Getenv("STRIPE_PRICE_CUSTOM_BACKGROUNDS_ID"),
 			Costs: map[Currency]string{
 				CurrencyEUR: "12.00",
 				CurrencyGBP: "10.00",
@@ -69,7 +73,8 @@ var SKUPricingTable = map[int]map[SKUName]PricingSKU{
 				CurrencyGBP: "4.00",
 				CurrencyUSD: "5.00",
 			},
-			IsRecurring: os.Getenv("WELCOMER_PRO_RECURRING") == "true",
+			IsRecurring:   os.Getenv("WELCOMER_PRO_RECURRING") == "true",
+			StripePriceID: os.Getenv("STRIPE_PRICE_WELCOMER_PRO_MONTHLY_ID"),
 			PaypalSubscriptionID: map[Currency]string{
 				CurrencyEUR: os.Getenv("WELCOMER_PRO_PAYPAL_SUBSCRIPTION_EUR_ID"),
 				CurrencyGBP: os.Getenv("WELCOMER_PRO_PAYPAL_SUBSCRIPTION_GBP_ID"),
@@ -83,6 +88,7 @@ var SKUPricingTable = map[int]map[SKUName]PricingSKU{
 			MembershipType: database.MembershipTypeWelcomerPro,
 			SoftDescriptor: "Pro",
 			MonthCount:     12,
+			StripePriceID:  os.Getenv("STRIPE_PRICE_WELCOMER_PRO_ANNUAL_ID"),
 			Costs: map[Currency]string{
 				CurrencyEUR: "50.00",
 				CurrencyGBP: "40.00",
@@ -96,6 +102,7 @@ var SKUPricingTable = map[int]map[SKUName]PricingSKU{
 			MembershipType: database.MembershipTypeWelcomerPro,
 			SoftDescriptor: "Pro Lifetime",
 			MonthCount:     -1,
+			StripePriceID:  os.Getenv("STRIPE_PRICE_WELCOMER_PRO_LIFETIME_ID"),
 			Costs: map[Currency]string{
 				CurrencyEUR: "100.00",
 				CurrencyGBP: "80.00",
