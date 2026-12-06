@@ -1,17 +1,30 @@
-FROM golang:1.27 AS build_base
-COPY . /tmp
-WORKDIR /tmp/welcomer-ingest
-RUN cd /tmp/welcomer-ingest
-RUN go mod tidy; exit 0
-RUN apt update -y \
-    && apt install -y git build-essential cmake zlib1g-dev
-RUN CGO_ENABLED=1 GOOS=linux GOARCH=amd64 LD_LIBRARY_PATH='/usr/local/lib' \
-    go build -a --trimpath -o ./out/ingest ./cmd/main.go
+# syntax=docker/dockerfile:1.7
+FROM golang:1.27 AS build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git build-essential cmake zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+COPY welcomer-ingest/go.mod welcomer-ingest/go.sum ./welcomer-ingest/
+COPY welcomer-core/go.mod welcomer-core/go.sum ./welcomer-core/
+WORKDIR /src/welcomer-ingest
+ENV GOWORK=off
+RUN go mod edit -replace=github.com/WelcomerTeam/Welcomer/welcomer-core=../welcomer-core
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY welcomer-ingest/ /src/welcomer-ingest/
+COPY welcomer-core/ /src/welcomer-core/
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod edit -replace=github.com/WelcomerTeam/Welcomer/welcomer-core=../welcomer-core \
+    && mkdir -p ./out \
+    && CGO_ENABLED=1 GOOS=linux GOARCH=amd64 LD_LIBRARY_PATH='/usr/local/lib' \
+       go build --trimpath -o ./out/ingest ./cmd/main.go
 
 FROM alpine:3
 RUN apk add ca-certificates libc6-compat
-COPY --from=build_base /usr/local/lib /usr/local/lib
-COPY --from=build_base /tmp/welcomer-ingest/out/ingest /app/ingest
+COPY --from=build /usr/local/lib /usr/local/lib
+COPY --from=build /src/welcomer-ingest/out/ingest /app/ingest
 CMD ["/app/ingest"]
 
 LABEL org.opencontainers.image.source=https://github.com/WelcomerTeam/Welcomer

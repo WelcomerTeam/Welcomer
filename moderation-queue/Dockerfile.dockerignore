@@ -1,0 +1,8 @@
+**
+!moderation-queue/
+!moderation-queue/**
+!welcomer-backend/
+!welcomer-backend/go.mod
+!welcomer-backend/go.sum
+!welcomer-core/
+!welcomer-core/**
