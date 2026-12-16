@@ -168,6 +168,9 @@ func main() {
 	if err != nil {
 		welcomer.Logger.Panic().Err(err).Msg("Failed to initialize tracing")
 	}
+	if telemetry.Enabled() {
+		telemetry.InstrumentDefaultHTTPTransport()
+	}
 
 	defer func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)

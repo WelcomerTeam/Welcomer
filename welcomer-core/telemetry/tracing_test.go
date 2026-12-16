@@ -311,6 +311,65 @@ func TestDefaultSamplingRespectsRemoteParent(t *testing.T) {
 	}
 }
 
+func TestTailSamplingRecordsRemoteUnsampledParent(t *testing.T) {
+	var exported atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read export: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var request collectortrace.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &request); err != nil {
+			t.Errorf("decode export: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, resource := range request.GetResourceSpans() {
+			for _, scope := range resource.GetScopeSpans() {
+				exported.Add(int64(len(scope.GetSpans())))
+			}
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+	}))
+	defer server.Close()
+
+	t.Setenv("OTEL_SDK_DISABLED", "false")
+	t.Setenv("OTEL_TRACES_EXPORTER", "otlp")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", server.URL)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "")
+	t.Setenv("WELCOMER_TRACE_SAMPLE_PERCENT", "0")
+	oldProvider, oldPropagator := otel.GetTracerProvider(), otel.GetTextMapPropagator()
+	defer otel.SetTracerProvider(oldProvider)
+	defer otel.SetTextMapPropagator(oldPropagator)
+
+	shutdown, err := SetupForTailSampling(context.Background(), "tail-sampling-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}, Remote: true,
+	})
+	ctx := trace.ContextWithRemoteSpanContext(context.Background(), parent)
+	_, span := StartServerSpan(httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), "request")
+	if !span.IsRecording() {
+		t.Fatal("request span was not recorded for collector tail sampling")
+	}
+	FinishServerSpan(span, http.StatusOK)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := shutdown(shutdownCtx); err != nil {
+		t.Fatal(err)
+	}
+	if exported.Load() != 1 {
+		t.Fatalf("exported %d spans, want 1", exported.Load())
+	}
+}
+
 func TestTracingIsDisabledWithoutConfiguration(t *testing.T) {
 	t.Setenv("OTEL_SDK_DISABLED", "false")
 	t.Setenv("OTEL_TRACES_EXPORTER", "")

@@ -140,9 +140,12 @@ func main() {
 
 	welcomer.SetupDefaultManagerName(*sandwichManagerName)
 	welcomer.SetupLogger(*loggingLevel)
-	shutdownTracing, err := telemetry.Setup(ctx, "welcomer-backend")
+	shutdownTracing, err := telemetry.SetupForTailSampling(ctx, "welcomer-backend")
 	if err != nil {
 		welcomer.Logger.Panic().Err(err).Msg("Failed to initialize tracing")
+	}
+	if telemetry.Enabled() {
+		telemetry.InstrumentDefaultHTTPTransport()
 	}
 	defer func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -9,8 +9,10 @@ import (
 	sandwich_daemon "github.com/WelcomerTeam/Sandwich-Daemon"
 	sandwich "github.com/WelcomerTeam/Sandwich-Daemon/proto"
 	"github.com/WelcomerTeam/Welcomer/welcomer-core/database"
+	"github.com/WelcomerTeam/Welcomer/welcomer-core/telemetry"
 	"github.com/go-redis/redis/v8"
 	"github.com/jackc/pgx/v4/pgxpool"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 )
 
@@ -25,7 +27,11 @@ var GRPCConnection *grpc.ClientConn
 func SetupGRPCConnection(host string, opts ...grpc.DialOption) {
 	var err error
 
-	GRPCConnection, err = grpc.NewClient(host, opts...)
+	dialOptions := append([]grpc.DialOption(nil), opts...)
+	if telemetry.Enabled() {
+		dialOptions = append(dialOptions, grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+	}
+	GRPCConnection, err = grpc.NewClient(host, dialOptions...)
 	if err != nil {
 		panic(fmt.Sprintf(`grpc.NewClient(%s): %v`, host, err.Error()))
 	}
@@ -55,7 +61,7 @@ func SetupDatabase(ctx context.Context, connectionString string) {
 		panic(fmt.Sprintf(`pgxpool.Connect(%s): %v`, connectionString, err.Error()))
 	}
 
-	Queries = database.New(Pool)
+	Queries = database.New(telemetry.InstrumentDBTX(Pool))
 }
 
 var PusherGuildScience *PushGuildScienceHandler

@@ -34,6 +34,23 @@ func Enabled() bool {
 
 // Setup enables OTLP tracing when an exporter or endpoint is explicitly configured.
 func Setup(ctx context.Context, serviceName string) (func(context.Context) error, error) {
+	return setup(ctx, serviceName, nil)
+}
+
+// SetupForTailSampling enables OTLP tracing without head sampling so a collector
+// can make sampling decisions after spans finish.
+func SetupForTailSampling(
+	ctx context.Context,
+	serviceName string,
+) (func(context.Context) error, error) {
+	return setup(ctx, serviceName, sdktrace.AlwaysSample())
+}
+
+func setup(
+	ctx context.Context,
+	serviceName string,
+	samplerOverride sdktrace.Sampler,
+) (func(context.Context) error, error) {
 	if !Enabled() {
 		return func(context.Context) error { return nil }, nil
 	}
@@ -42,18 +59,20 @@ func Setup(ctx context.Context, serviceName string) (func(context.Context) error
 		return nil, fmt.Errorf("unsupported OTEL_TRACES_EXPORTER %q", exporterName)
 	}
 
-	var sampler sdktrace.Sampler
-	percentValue := strings.TrimSpace(os.Getenv("WELCOMER_TRACE_SAMPLE_PERCENT"))
-	if percentValue != "" {
-		percent, err := strconv.ParseFloat(percentValue, 64)
-		if err != nil || math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 ||
-			percent > 100 {
-			return nil, fmt.Errorf(
-				"WELCOMER_TRACE_SAMPLE_PERCENT must be a number between 0 and 100, got %q",
-				percentValue,
-			)
+	sampler := samplerOverride
+	if sampler == nil {
+		percentValue := strings.TrimSpace(os.Getenv("WELCOMER_TRACE_SAMPLE_PERCENT"))
+		if percentValue != "" {
+			percent, err := strconv.ParseFloat(percentValue, 64)
+			if err != nil || math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 ||
+				percent > 100 {
+				return nil, fmt.Errorf(
+					"WELCOMER_TRACE_SAMPLE_PERCENT must be a number between 0 and 100, got %q",
+					percentValue,
+				)
+			}
+			sampler = sdktrace.TraceIDRatioBased(percent / 100)
 		}
-		sampler = sdktrace.TraceIDRatioBased(percent / 100)
 	}
 
 	protocol := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL")
