@@ -125,6 +125,11 @@ func main() {
 		"0        0 * * 0",
 		"cd /home/rock/Welcomer/jobs && go run check-paypal-memberships.go",
 	)
+	addJob(
+		"cleanup-database",
+		"0        8 * * *",
+		"cd /home/rock/Welcomer/jobs && go run cleanup-database.go",
+	)
 
 	c.Start()
 
