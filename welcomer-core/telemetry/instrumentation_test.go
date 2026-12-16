@@ -64,9 +64,11 @@ func (*instrumentationTestRows) Err() error { return nil }
 func (*instrumentationTestRows) CommandTag() pgconn.CommandTag {
 	return pgconn.CommandTag([]byte("SELECT 1"))
 }
+
 func (*instrumentationTestRows) FieldDescriptions() []pgproto3.FieldDescription {
 	return nil
 }
+
 func (rows *instrumentationTestRows) Next() bool {
 	if rows.next {
 		return false
