@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	StateStringLength = 16
+	StateStringLength                = 16
+	GuildPermissionsRefreshFrequency = 10 * time.Minute
 )
 
 var DiscordOAuth2Config = &oauth2.Config{
@@ -65,17 +66,25 @@ func hasElevation(discordGuild *discord.Guild, user SessionUser) bool {
 	})
 }
 
-func userHasElevation(guildID discord.Snowflake, user SessionUser) bool {
+func userHasElevation(
+	guildID discord.Snowflake,
+	user SessionUser,
+	guilds map[discord.Snowflake]*SessionGuild,
+) bool {
 	if slices.Contains(welcomer.ElevatedUsers, user.ID) {
 		return true
 	}
 
-	guild, ok := user.Guilds[guildID]
+	guild, ok := guilds[guildID]
 	if !ok {
 		return false
 	}
 
 	return guild.IsOwner || guild.HasElevation
+}
+
+func shouldRefreshGuildPermissions(lastRequestedAt, now time.Time) bool {
+	return now.Sub(lastRequestedAt) > GuildPermissionsRefreshFrequency
 }
 
 func checkToken(
@@ -290,9 +299,45 @@ func requireGuildElevation(ctx *gin.Context, handler gin.HandlerFunc) {
 			return
 		}
 
+		guilds := user.Guilds
+		if !slices.Contains(welcomer.ElevatedUsers, user.ID) &&
+			shouldRefreshGuildPermissions(user.GuildsLastRequestedAt, time.Now()) {
+			refreshedGuilds, err := backend.GetUserGuilds(ctx, session)
+			if err != nil {
+				welcomer.Logger.Warn().Err(err).Msg("Failed to refresh guild permissions")
+
+				statusCode := http.StatusInternalServerError
+				if errors.Is(err, discord.ErrUnauthorized) {
+					statusCode = http.StatusUnauthorized
+				}
+
+				ctx.JSON(statusCode, BaseResponse{
+					Ok:    false,
+					Error: err.Error(),
+				})
+
+				return
+			}
+
+			guilds = refreshedGuilds
+			user.Guilds = guilds
+			user.GuildsLastRequestedAt = time.Now()
+			SetUserSession(session, user)
+
+			if err := session.Save(); err != nil {
+				welcomer.Logger.Warn().Err(err).Msg("Failed to save refreshed guild permissions")
+				ctx.JSON(http.StatusInternalServerError, BaseResponse{
+					Ok:    false,
+					Error: NewGenericErrorWithLineNumber().Error(),
+				})
+
+				return
+			}
+		}
+
 		guildID := tryGetGuildID(ctx)
 
-		if !userHasElevation(guildID, user) {
+		if !userHasElevation(guildID, user, guilds) {
 			welcomer.Logger.Warn().
 				Int64("user_id", int64(user.ID)).
 				Int64("guild_id", int64(guildID)).
