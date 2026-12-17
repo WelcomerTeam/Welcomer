@@ -123,6 +123,10 @@ func (g *GiveawayCog) OnInvokeEndGiveaway(
 }
 
 func secureRandomInt(n int64) (int64, error) {
+	if n <= 0 {
+		return 0, fmt.Errorf("random integer bound must be positive: %d", n)
+	}
+
 	max := big.NewInt(n)
 
 	r, err := rand.Int(rand.Reader, max)

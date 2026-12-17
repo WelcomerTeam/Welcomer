@@ -298,6 +298,7 @@ func openImage(src []byte, format string) (fullImage FullImage, err error) {
 	if err != nil {
 		// Set a default format to PNG if unable to parse
 		fileFormat = welcomer.ImageFileTypeImagePng
+		err = nil
 	}
 
 	// Create a buffer with the image data

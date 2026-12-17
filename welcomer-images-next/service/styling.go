@@ -396,15 +396,15 @@ func isLightColorLuminance(r, g, b uint32, threshold float64) bool {
 }
 
 func normalizeBorderRadius(value string) string {
+	if len(value) == 0 {
+		return "0px"
+	}
+
 	if value[len(value)-1] == '%' {
 		return value
 	}
 
-	if len(value) > 0 {
-		return value + "px"
-	}
-
-	return "0px"
+	return value + "px"
 }
 
 func generateTextShadow(width int, color string) string {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"math"
 	"math/rand"
 	"strings"
 	"testing"
@@ -211,5 +212,20 @@ func TestSuppressedP90(t *testing.T) {
 		if values[0] != float64(tt.count) || values[tt.count-1] != 1 {
 			t.Errorf("p90 modified the input for %d samples", tt.count)
 		}
+	}
+
+}
+
+func TestAddBenchmarkSample(t *testing.T) {
+	samples := make(map[int16]map[string][]float64)
+	addBenchmarkSample(samples, 2, "metric", 1.5)
+	addBenchmarkSample(samples, 2, "metric", math.NaN())
+	addBenchmarkSample(samples, 3, "other", math.Inf(1))
+
+	if got := samples[2]["metric"]; len(got) != 1 || got[0] != 1.5 {
+		t.Errorf("finite samples = %v, want [1.5]", got)
+	}
+	if len(samples[3]) != 0 {
+		t.Errorf("non-finite sample initialized a bucket: %v", samples[3])
 	}
 }
